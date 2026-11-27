@@ -58,8 +58,9 @@ Tender ID: ${e.tenderId}
 Bidder: ${e.bidder}
 Documents: ${(e.files || []).join(', ') || '—'}
 ${LINE}
-VERIFICATION STATUS: ${e.status}
+VERIFICATION STATUS: ${e.status === 'PENDING_REVIEW' ? 'PENDING MANUAL AUDIT' : e.status}
 ${e.statusReason}
+${e.manual_review_status === 'PENDING' ? '\n** ALERT: Awaiting officer signature verification. Score and rank withheld. **' : ''}
 
 Compliance Score: ${e.withheld || e.score == null ? 'WITHHELD' : `${e.score} / 100`}
 Pass Status: ${e.passStatus}

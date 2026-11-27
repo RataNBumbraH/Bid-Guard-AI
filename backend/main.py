@@ -118,8 +118,15 @@ async def process_bidder(idx: int, label: str, files: List[tuple], tender_id: st
     else:
         verification["status_reason"] = "No document could be read; company could not be verified."
 
-    gate = apply_gate(ai["compliance_score"] if ai else None, ai["risk_level"] if ai else None,
-                      verification["status"])
+    # Check for manual review flags
+    manual_review_needed = any(c["label"] == "Manual Review: Signature & Stamp" for c in verification["checks"] if c["status"] == "warn")
+    
+    if manual_review_needed:
+        verification["status"] = "PENDING_REVIEW"
+        verification["status_reason"] = "Signatures/stamps require manual officer verification."
+        gate = {"compliance_score": None, "score_withheld": True, "pass_status": "HOLD", "risk_level": "MEDIUM", "gate_note": "Score withheld until manual review is complete."}
+    else:
+        gate = apply_gate(ai["compliance_score"] if ai else None, ai["risk_level"] if ai else None, verification["status"])
 
     names = Counter(d["company_name"] for d in docs if d.get("company_name") and
                     not (d["document_type"] == "PAN_CARD" and (d["identifiers"].get("pan") or "")[3:4] == "P"))
@@ -162,6 +169,7 @@ async def process_bidder(idx: int, label: str, files: List[tuple], tender_id: st
         "discrepancies": discrepancies,
         "strengths": (ai or {}).get("strengths", []),
         "recommendation": recommendation,
+        "manual_review_status": "PENDING" if manual_review_needed else "NOT_REQUIRED"
     }
 
 
@@ -207,7 +215,7 @@ def _json_list(raw: str, field: str) -> list:
 @app.post("/analyze-tender", response_model=TenderAnalysis)
 async def analyze_tender(
     files: List[UploadFile] = File(...),
-    tender_file: UploadFile = File(...), # Mandatory Tender Document
+    tender_file: UploadFile = File(...),
     tender_id: str = Form(...),
     bidder_labels: str = Form("[]"),
     file_bidders: str = Form(""),
@@ -277,6 +285,7 @@ async def analyze_tender(
             "total_bidders": len(ordered),
             "total_documents": sum(len(b["file_names"]) for b in ordered),
             "verified": counts["VERIFIED"], "unverified": counts["UNVERIFIED"], "failed": counts["FAILED"],
+            "pending": counts["PENDING_REVIEW"]
         },
         "bidders": ordered,
         "top_vendor": ({"bidder_id": top["bidder_id"], "bidder_name": top["bidder_name"],
@@ -372,6 +381,43 @@ async def delete_analysis(analysis_id: str):
     if res1.deleted_count == 0:
         raise HTTPException(404, "Analysis not found.")
     return {"status": "deleted", "analysis_id": analysis_id}
+
+
+@app.post("/analyses/{analysis_id}/approve-manual/{bidder_id}")
+async def approve_manual_review(analysis_id: str, bidder_id: str):
+    """Officer approves the manually flagged signatures/stamps."""
+    doc = await analyses_collection.find_one({"analysis_id": analysis_id})
+    if not doc:
+        raise HTTPException(404, "Analysis not found.")
+        
+    bidders = doc.get("bidders", [])
+    updated = False
+    
+    for b in bidders:
+        if b["bidder_id"] == bidder_id and b["verification"]["status"] == "PENDING_REVIEW":
+            b["verification"]["status"] = "VERIFIED"
+            b["verification"]["status_reason"] = "Manually approved by Procurement Officer."
+            b["manual_review_status"] = "APPROVED"
+            # Restore the AI score since it's now approved
+            if b["ai_assessed_score"] is not None:
+                b["compliance_score"] = b["ai_assessed_score"]
+                b["score_withheld"] = False
+                b["pass_status"] = "PASS" if b["compliance_score"] >= 70 else "CONDITIONAL"
+            updated = True
+            break
+            
+    if not updated:
+        raise HTTPException(400, "Bidder not found or not pending review.")
+        
+    # Re-rank everyone now that one is approved
+    ordered, top = rank_bidders(bidders)
+    
+    await analyses_collection.update_one(
+        {"analysis_id": analysis_id},
+        {"$set": {"bidders": ordered, "top_vendor": ({"bidder_id": top["bidder_id"], "bidder_name": top["bidder_name"], "compliance_score": top["compliance_score"]} if top else None)}}
+    )
+    
+    return {"status": "approved", "bidder_id": bidder_id}
 
 
 @app.get("/health")

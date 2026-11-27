@@ -1,5 +1,6 @@
 export const VERIFY_META = {
   VERIFIED: { label: 'Verified', icon: '✔', cls: 'bg-emerald-50 text-emerald-800 border-emerald-200', color: '#008300' },
+  PENDING_REVIEW: { label: 'Pending Manual Review', icon: '⏳', cls: 'bg-amber-50 text-amber-800 border-amber-200', color: '#c98500' }, // NEW
   UNVERIFIED: { label: 'Unverified', icon: '?', cls: 'bg-amber-50 text-amber-800 border-amber-200', color: '#c98500' },
   FAILED: { label: 'Failed · Potential Fraud', icon: '✖', cls: 'bg-red-50 text-red-800 border-red-200', color: '#e34948' },
 };

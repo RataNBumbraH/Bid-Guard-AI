@@ -6,7 +6,7 @@ import os
 import time
 from typing import Any, Dict, List, Optional
 
-import fitz  # PyMuPDF
+import fitz  
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
@@ -116,6 +116,10 @@ def normalize_extraction(raw: Dict[str, Any], filename: str) -> Dict[str, Any]:
     ids = raw.get("identifiers") if isinstance(raw.get("identifiers"), dict) else {}
     dtype = str(raw.get("document_type") or "OTHER").strip().upper()
     issue, expiry = parse_date(raw.get("issue_date")), parse_date(raw.get("expiry_date"))
+    
+    sig_present = bool(raw.get("digital_signature_present", False))
+    stamp_type = str(raw.get("stamp_type") or "UNKNOWN").strip().upper()
+
     return {
         "file_name": filename,
         "document_type": dtype if dtype in DOC_TYPES else "OTHER",
@@ -137,6 +141,12 @@ def normalize_extraction(raw: Dict[str, Any], filename: str) -> Dict[str, Any]:
         "key_facts": _str_list(raw.get("key_facts"), 8),
         "tampering_indicators": _str_list(raw.get("tampering_indicators"), 6),
         "reading_notes": _s(raw.get("reading_notes")),
+        
+        # NEW FIELDS FOR MANUAL AUDIT
+        "digital_signature_present": sig_present,
+        "estamp_number": _s(raw.get("estamp_number")),
+        "stamp_type": stamp_type,
+        "signature_match_notes": _s(raw.get("signature_match_notes"))
     }
 
 
@@ -173,7 +183,7 @@ def read_document(file_bytes: bytes, filename: str, tender_id: str) -> Dict[str,
 def assess_bidder(tender_id: str, requirements: str, documents: List[Dict[str, Any]],
                   verification: Dict[str, Any]) -> Dict[str, Any]:
     keys = ("file_name", "document_type", "company_name", "issue_date", "expiry_date",
-            "financial_year", "key_facts", "identifiers")
+            "financial_year", "key_facts", "identifiers", "digital_signature_present", "stamp_type")
     vsum = {
         "status": verification["status"],
         "reason": verification["status_reason"],
@@ -263,46 +273,8 @@ def compare_bidders(tender_id: str, requirements: str, bidders: List[Dict[str, A
         log.warning("Comparison fell back to deterministic text: %s", exc)
         return fb
 
-# Add this at the bottom of ai_engine.py
 
-def extract_requirements_text(file_bytes: bytes, filename: str) -> str:
-    """
-    Reads a PDF or Image containing tender requirements and extracts the text.
-    Used to merge uploaded requirement docs with manual text.
-    """
-    ext = os.path.splitext(filename.lower())[1]
-    prompt = """You are an AI assistant. Extract the eligibility criteria, required documents, 
-    and technical specifications from this tender requirement document. 
-    Output ONLY the plain text of the requirements. Do not summarize or add commentary."""
-
-    contents = [prompt]
-    if ext == ".pdf":
-        doc = fitz.open(stream=file_bytes, filetype="pdf")
-        try:
-            text = "\n".join(page.get_text() for page in doc).strip()
-            if len(text) >= MIN_TEXT_CHARS:
-                contents.append("<document_text>\n" + text[:MAX_TEXT_CHARS] + "\n</document_text>")
-            else:
-                # Scanned PDF
-                for i, page in enumerate(doc):
-                    if i >= MAX_PDF_PAGES: break
-                    jpg = page.get_pixmap(dpi=160, alpha=False).tobytes("jpeg")
-                    contents.append(types.Part.from_bytes(data=jpg, mime_type="image/jpeg"))
-        finally:
-            doc.close()
-    elif ext in IMAGE_EXTENSIONS:
-        jpg = normalize_image_to_jpeg(file_bytes)
-        contents.append(types.Part.from_bytes(data=jpg, mime_type="image/jpeg"))
-    else:
-        raise ValueError("Unsupported requirements file type.")
-
-    # We don't use call_gemini_json here because we want plain text, not JSON
-    config = types.GenerateContentConfig(temperature=0.0)
-    resp = ai_client.models.generate_content(model=MODEL_NAME, contents=contents, config=config)
-    return (resp.text or "").strip()
-
-# Add this at the bottom of ai_engine.py
-
+# ------------------------------------------------------------ tender extraction
 TENDER_EXTRACTION_PROMPT = """\
 You are an expert procurement officer. Read the attached Tender Document and extract the strict eligibility criteria, required documents, and participation terms.
 Output ONLY a bulleted list of requirements. Do not add conversational text.
